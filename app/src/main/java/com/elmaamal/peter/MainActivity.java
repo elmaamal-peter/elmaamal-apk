@@ -27,7 +27,7 @@ import java.util.List;
 
 public class MainActivity extends Activity {
 
-    private static final String SITE_URL = "https://elmaamal-peter.github.io/";
+    private static final String SITE_URL = "https://elmamel-app.github.io/";
     private static final String UA_SUFFIX = " ElMaamalAndroidApp";
     private static final int REQ_PERMS = 100;
     private static final int REQ_FILE = 101;
