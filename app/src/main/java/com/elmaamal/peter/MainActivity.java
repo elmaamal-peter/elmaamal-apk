@@ -3,9 +3,16 @@ package com.elmaamal.peter;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -13,6 +20,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -28,9 +36,13 @@ import java.util.List;
 public class MainActivity extends Activity {
 
     private static final String SITE_URL = "https://elmamel-app.github.io/";
+    private static final String SITE_HOST = "elmamel-app.github.io";
     private static final String UA_SUFFIX = " ElMaamalAndroidApp";
     private static final int REQ_PERMS = 100;
     private static final int REQ_FILE = 101;
+
+    private static final String NOTIF_CHANNEL_ID = "elmaamal_high_importance";
+    private static final String NOTIF_CHANNEL_NAME = "إشعارات المنصة";
 
     private WebView webView;
     private FrameLayout root;
@@ -39,7 +51,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> filePathCallback;
     private PermissionRequest pendingWebPermission;
 
-    @SuppressLint({"SetJavaScriptEnabled"})
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -71,14 +83,20 @@ public class MainActivity extends Activity {
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(webView, true);
 
+        // قناة الإشعارات + جسر الإشعارات مع الموقع
+        createNotificationChannel();
+        webView.addJavascriptInterface(new NotifyBridge(), "AndroidNotify");
+
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme() == null ? "" : uri.getScheme();
                 String host = uri.getHost() == null ? "" : uri.getHost();
-                // الموقع نفسه يفتح داخل التطبيق
-                if (host.equals("elmaamal-peter.github.io")) return false;
+                // الموقع نفسه (https://elmamel-app.github.io) يفتح داخل التطبيق
+                if ((scheme.equals("https") || scheme.equals("http")) && host.equals(SITE_HOST)) {
+                    return false;
+                }
                 // واتساب، اتصال، روابط خارجية → تطبيقات النظام
                 if (scheme.equals("http") || scheme.equals("https")
                         || scheme.equals("whatsapp") || scheme.equals("tel")
@@ -165,12 +183,98 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ===================== الإشعارات =====================
+
+    /** قناة إشعارات عالية الأهمية (صوت + اهتزاز) - مطلوبة من Android 8 فما فوق */
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm =
+                (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+
+        NotificationChannel channel = new NotificationChannel(
+                NOTIF_CHANNEL_ID, NOTIF_CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH);
+        channel.setDescription("إشعارات منصة المعمل");
+        channel.enableVibration(true);
+        channel.setVibrationPattern(new long[]{0, 300, 200, 300});
+        channel.enableLights(true);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+        channel.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), attrs);
+        nm.createNotificationChannel(channel);
+    }
+
+    /** الجسر الذي يستدعيه الموقع: AndroidNotify.showNotification(title, body) */
+    private class NotifyBridge {
+        @JavascriptInterface
+        public void showNotification(String title, String body) {
+            postSystemNotification(title, body);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void postSystemNotification(String title, String body) {
+        try {
+            // في Android 13+ لازم التصريح، وإلا لا يظهر الإشعار
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+
+            NotificationManager nm =
+                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            String safeTitle = (title == null || title.trim().isEmpty()) ? "منصة المعمل" : title;
+            String safeBody = body == null ? "" : body;
+
+            // الضغط على الإشعار يفتح التطبيق
+            Intent open = new Intent(this, MainActivity.class);
+            open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                piFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pi = PendingIntent.getActivity(this, 0, open, piFlags);
+
+            Notification.Builder b;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                b = new Notification.Builder(this, NOTIF_CHANNEL_ID);
+            } else {
+                b = new Notification.Builder(this);
+                // قبل Android 8 الصوت والاهتزاز والأولوية تُضبط على الإشعار نفسه
+                b.setPriority(Notification.PRIORITY_HIGH);
+                b.setDefaults(Notification.DEFAULT_ALL);
+            }
+
+            b.setSmallIcon(getApplicationInfo().icon)
+                    .setContentTitle(safeTitle)
+                    .setContentText(safeBody)
+                    .setStyle(new Notification.BigTextStyle().bigText(safeBody))
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .setCategory(Notification.CATEGORY_MESSAGE)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC);
+
+            int id = (int) (System.currentTimeMillis() & 0x7FFFFFFF);
+            nm.notify(id, b.build());
+        } catch (Exception ignored) { }
+    }
+
+    // ===================== الأذونات =====================
+
     private void requestRuntimePermissions() {
         List<String> need = new ArrayList<>();
         need.add(Manifest.permission.RECORD_AUDIO);
         if (Build.VERSION.SDK_INT >= 33) {
             need.add(Manifest.permission.READ_MEDIA_IMAGES);
             need.add(Manifest.permission.READ_MEDIA_AUDIO);
+            need.add(Manifest.permission.POST_NOTIFICATIONS);
         } else {
             need.add(Manifest.permission.READ_EXTERNAL_STORAGE);
         }
